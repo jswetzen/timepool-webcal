@@ -15,6 +15,7 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from icalendar import Calendar, Event
 from bs4 import BeautifulSoup
 import uvicorn
@@ -36,6 +37,8 @@ else:
     # Fallback to random token if credentials not set
     CALENDAR_TOKEN = os.getenv("CALENDAR_TOKEN", secrets.token_urlsafe(32))
 
+CRON_SCHEDULE = os.getenv("CRON_SCHEDULE", "0 6 * * *")
+
 DATA_DIR = Path("data")
 SCHEDULE_FILE = DATA_DIR / "schedule.ics"
 
@@ -52,12 +55,12 @@ async def lifespan(app: FastAPI):
     # Startup
     await scrape_schedule()
     
-    # Schedule daily scraping at 6 AM
+    # Schedule scraping using cron expression from CRON_SCHEDULE env var
     scheduler = AsyncIOScheduler()
-    scheduler.add_job(scrape_schedule, 'cron', hour=6, minute=0)
+    scheduler.add_job(scrape_schedule, CronTrigger.from_crontab(CRON_SCHEDULE))
     scheduler.start()
-    
-    print(f"[{datetime.now()}] Scheduler started. Daily scrape at 06:00")
+
+    print(f"[{datetime.now()}] Scheduler started. Scrape schedule: {CRON_SCHEDULE}")
     print(f"[{datetime.now()}] Your webcal URL: webcal://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics")
     print(f"[{datetime.now()}] Or HTTP: http://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics")
     
