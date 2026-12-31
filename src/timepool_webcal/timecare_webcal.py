@@ -25,9 +25,17 @@ TIMECARE_URL = "https://timepool.boras.se"
 USERNAME = os.getenv("TIMECARE_USERNAME", "your_username")
 PASSWORD = os.getenv("TIMECARE_PASSWORD", "your_password")
 
-# Generate deterministic token from credentials using HMAC
+# The token is the only protection of the feed. Set CALENDAR_TOKEN to a random
+# value: the fallback is derived from the TimeCare password with a salt that is
+# public in this repo, so anyone who gets hold of the feed URL can test password
+# guesses against it offline.
 SALT = "timepool-webcal-secret-2024"
-if USERNAME != "your_username" and PASSWORD != "your_password":
+CALENDAR_TOKEN = os.getenv("CALENDAR_TOKEN", "")
+if CALENDAR_TOKEN:
+    if len(CALENDAR_TOKEN) < 32:
+        raise SystemExit("CALENDAR_TOKEN must be at least 32 characters")
+elif USERNAME != "your_username" and PASSWORD != "your_password":
+    print("WARNING: CALENDAR_TOKEN is not set, deriving the feed token from the TimeCare password")
     CALENDAR_TOKEN = hmac.new(
         SALT.encode(),
         f"{USERNAME}:{PASSWORD}".encode(),
@@ -35,7 +43,7 @@ if USERNAME != "your_username" and PASSWORD != "your_password":
     ).hexdigest()[:32]
 else:
     # Fallback to random token if credentials not set
-    CALENDAR_TOKEN = os.getenv("CALENDAR_TOKEN", secrets.token_urlsafe(32))
+    CALENDAR_TOKEN = secrets.token_urlsafe(32)
 
 CRON_SCHEDULE = os.getenv("CRON_SCHEDULE", "0 6 * * *")
 
@@ -61,9 +69,7 @@ async def lifespan(app: FastAPI):
     scheduler.start()
 
     print(f"[{datetime.now()}] Scheduler started. Scrape schedule: {CRON_SCHEDULE}")
-    print(f"[{datetime.now()}] Your webcal URL: webcal://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics")
-    print(f"[{datetime.now()}] Or HTTP: http://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics")
-    
+
     yield
     
     # Shutdown
@@ -72,7 +78,17 @@ async def lifespan(app: FastAPI):
 
 
 # FastAPI app
-app = FastAPI(title="TimeCare Webcal Service", lifespan=lifespan)
+app = FastAPI(
+    title="TimeCare Webcal Service",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+def token_matches(token: str) -> bool:
+    return hmac.compare_digest(token.encode(), CALENDAR_TOKEN.encode())
 
 
 async def login_to_timecare():
@@ -407,7 +423,7 @@ async def root():
 @app.get("/calendar/{token}.ics")
 async def get_calendar(token: str):
     """Serve the calendar feed with token authentication"""
-    if token != CALENDAR_TOKEN:
+    if not token_matches(token):
         raise HTTPException(status_code=404, detail="Not found")
     
     if not SCHEDULE_FILE.exists():
@@ -429,48 +445,27 @@ async def get_calendar(token: str):
 @app.post("/refresh")
 async def manual_refresh(token: str):
     """Manual refresh endpoint (also protected by token)"""
-    if token != CALENDAR_TOKEN:
+    if not token_matches(token):
         raise HTTPException(status_code=404, detail="Not found")
     
     await scrape_schedule()
     return {"status": "refresh triggered"}
 
 
-@app.get("/debug-login")
-async def debug_login():
-    """Debug endpoint to test login and save form data"""
-    try:
-        login_url = f"{TIMECARE_URL}/TimePoolWeb/Mobile/Login.aspx"
-        login_page = await client.get(login_url)
-        
-        soup = BeautifulSoup(login_page.text, 'html.parser')
-        hidden_fields = {}
-        for hidden in soup.find_all('input', type='hidden'):
-            if hidden.get('name'):
-                hidden_fields[hidden['name']] = hidden.get('value', '')
-        
-        return {
-            "status": "login page loaded",
-            "status_code": login_page.status_code,
-            "hidden_fields": hidden_fields,
-            "form_action": soup.find('form')['action'] if soup.find('form') else None,
-        }
-    except Exception as e:
-        return {"error": str(e)}
-
-
 def main():
     """Main entrypoint for the application"""
-    # Save token to a file for reference if it was auto-generated
+    # The token goes to an owner-only file, not to the log.
     token_file = Path("calendar_token.txt")
-    if not token_file.exists():
-        with open(token_file, "w") as f:
-            f.write(f"Your calendar token: {CALENDAR_TOKEN}\n")
-            f.write(f"Your webcal URL: webcal://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics\n")
-        print(f"[{datetime.now()}] Token saved to calendar_token.txt")
-    
-    # Run the FastAPI app
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    token_file.touch(mode=0o600)
+    token_file.chmod(0o600)
+    token_file.write_text(
+        f"Your calendar token: {CALENDAR_TOKEN}\n"
+        f"Your webcal URL: webcal://your-pi-address:8000/calendar/{CALENDAR_TOKEN}.ics\n"
+    )
+    print(f"[{datetime.now()}] Token saved to calendar_token.txt")
+
+    # No access log: the token is part of the URL.
+    uvicorn.run(app, host="0.0.0.0", port=8000, access_log=False, server_header=False)
 
 
 if __name__ == "__main__":

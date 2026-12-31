@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+data/
+calendar_token.txt
+.env
